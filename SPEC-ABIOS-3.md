@@ -22,10 +22,10 @@ and updated bench golden files when accounting rules change.
 | S-2 | **Logical message = `(action, payload)`.** `action` is a dotted forge command name (example schema: `task.create`). `payload` is a JSON object with a fixed field set per action. Canonical form fills schema defaults and sorts keys; encoders never emit fields outside the schema. |
 | S-3 | **One command per line.** Each wire line is one UTF-8 text line with no trailing insignificant whitespace. Lines are independent; order in a transcript is application-defined. |
 | S-4 | **Format tag prefixes every line.** The first token on the line is a **format tag** from the committed lexicon (`format_tags`). The tag names the encoding family: `delta`, `refs`, `positional`, `omit`, `combined`, or `adaptive`. The tag is concatenated with the command lexeme with no separator (e.g. `E` + `cta` → `Ecta`). |
-| S-5 | **Six encoders, one decode contract.** Every encoder MUST round-trip canonical messages for the same session evolution. `adaptive` MUST decode by trying inner families in order: `delta`, `combined`, `refs`, `omit`, `positional`. |
+| S-5 | **Six encoders, one decode contract.** Every encoder MUST round-trip canonical messages for the same session evolution. **`adaptive` encode** tries inner families in planner order (`delta`, `refs`, `omit`, `positional`, `combined`) and bills the winner. **`adaptive` decode** tries, in order: fused/`E`-prefixed **refs** (when setup `wire.fused_refs_cmd` is true or the line begins with format tag `E`), then `delta`, `combined`, `omit`, `positional`. |
 | S-6 | **Positional field order is schema-defined.** For each action, field order is the sorted set of allowed keys (required-first convention: all keys sorted lexicographically in the example Synbios schema). Decoders bind tokens to keys by position or by explicit key list (omit/combined). |
 | S-7 | **Default omission.** Fields equal to **schema defaults** MAY be omitted on the wire in `omit`, `combined`, and `delta` (fallback) encodings. Decoders MUST restore defaults before canonical validation. Defaults are normative per schema profile. |
-| S-8 | **Session-scoped ref tokens.** When encoder and decoder share mirrored session state, stable ids MAY encode as single-letter tokens: `p` project, `t` task, `a` agent, `h` human, `f` artifact. Unknown tokens that match session ref tables resolve to full ids; otherwise tokens are literal strings or content refs. |
+| S-8 | **Session-scoped ref tokens.** When encoder and decoder share mirrored session state, stable ids MAY encode as single-letter tokens: `p` project, `t` task, `a` agent, `h` human, `f` artifact. Setup `hex` aliases (e.g. `v` revision, `g` digest) bind other repeated hex strings. Unknown tokens that match session ref tables resolve to full ids; otherwise tokens are literal strings or content refs. |
 | S-9 | **Content-addressed refs.** Serialized values (UTF-8 string or canonical JSON) of **≥ 48 UTF-8 bytes** MAY be published once inline, then referenced by a **ref label** (`#1`, `#2`, … allocated in order on first use). Refs MUST resolve to the same bytes the publisher first sent on the wire. |
 | S-10 | **State deltas.** When session snapshots prove only a bounded change, `delta` MAY emit a specialized short form. For `task.transition`, when only `status` changes and `task_id` matches the session task, the wire form is: `{tag}{cmd_lexeme} t st={status_lexeme}`. Other actions fall back to omit-shaped delta lines. |
 | S-11 | **Tokenizer-cost lexicon.** Wire lexemes for commands, statuses, kinds, and format tags are chosen offline so each **format tag** is a **single token** under every tokenizer listed in `lexicon.json` `tokenizers`. Regeneration uses the algorithm in `scripts/protean-abios/generate_lexicon.py`. Committed `lexicon.json` is authoritative until the next ABIOS revision. |
@@ -66,9 +66,13 @@ Tokens are space-separated except where noted. Parsing rules:
 | Null | `-` |
 | Boolean | unquoted `1` / `0` |
 | Integer | unquoted digit sequence |
-| Inline JSON | unquoted token starting with `[` or `{`, canonical JSON (lists/objects in payloads) |
+| Inline JSON object | unquoted token starting with `{`, canonical JSON; quoted when it contains space, newline or carriage return |
+| Empty list | unquoted `[]` |
+| Bare string list | unquoted `[` … `]` with items separated by `;` (declared in setup `wire.list_sep`, currently always `;` in committed profiles); `\;` and `\\` escapes inside items; empty string items encode as `\e`. Items may contain spaces. Decoding is the #39 `decode_string_list` rule: canonical JSON string arrays are read as JSON, otherwise split on the separator. The encoder uses this form only when every item is a string that needs no fallback (no `"`, `[`, `]`, newline or carriage return; no trailing `\`; not starting with `{` or `http`; not a reserved session token `- p t a h f v g 0 1`; not all digits) **and** the decoder returns exactly the same list. |
+| `J:` list | unquoted `J:` + the list as canonical JSON (sorted keys, `,`/`:` separators, no spaces, `\uXXXX` escapes for non-ASCII, finite numbers only) with `%` written `%25` and space written `%20`, so the token has no whitespace. Used for every non-empty list the bare form cannot carry exactly: non-string items, nested lists or objects, whitespace-only strings, brackets, quotes, newlines. Decoders MUST reject a `J:` token that is not exactly what the encoder emits for the decoded value: other `%` escapes, non-printable or non-ASCII bytes, `NaN`, `Infinity`, numbers that overflow to infinity (e.g. `1e999`), duplicate object keys, lone surrogates, non-canonical spellings (`1.0e0`, `1.50`, unsorted keys, `\u0041`), `J:[]`, and lists the bare form carries (`J:["alpha"]`). In a list-typed field a malformed `J:` value is an error, never a string. A string value that starts with `J:` is always quoted. |
+| Precedence | for an unquoted token: `J:` list, then `[`-list (`[]` or bare), then `{` object. There is no `S[` form; an unquoted `S[...]` token is an ordinary string. |
 | Content ref | opaque `#n` label present in session `ref_to_digest` (e.g. `#1`) |
-| List in payload | canonical JSON array; quoted when the JSON contains space or other quoting triggers, or when the refs encoder inlines before ref substitution |
+| List in payload | `[]`, bare string list when it round-trips, else `J:`; the refs encoder may emit a content ref instead (ref_if_published) |
 
 Command lexeme follows the format tag immediately. Remaining tokens are positional values or omit metadata.
 
@@ -94,7 +98,7 @@ Only non-default fields appear. Keys list ends with `|`; values align to keys. D
 
 ### 5.3 `refs` (`E`)
 
-Same shape as positional, but structured/string values ≥48 serialized bytes use **content refs** after first inline publication (S-9).
+When setup **`wire.fused_refs_cmd`** is **true** (the sender declares it when the wire planner chooses fused refs), each line begins with a **single fused command lexeme** from setup `refs_cmd` (one tokenizer token under S-11, e.g. `Eb` for `project.create`), not a separate format tag plus command word. When **`wire.fused_refs_cmd`** is **false**, lines use format tag **`E`** immediately followed by the command lexeme from setup `concepts.cmd` (legacy `E`+cmd form). The sender sets `fused_refs_cmd` in the POST decoder context; receivers MUST NOT re-run the planner. Fused mode is never implicit: when the `wire:` block (§8) or its `fused_refs_cmd` key is absent, receivers MUST decode refs lines as unfused (`E`+cmd), even if setup carries `refs_cmd`. Same positional values as §5.1, but structured/string values ≥48 serialized bytes use **content refs** after first inline publication (S-9). Revision and digest strings MAY compress to setup `hex` aliases (`v`, `g` by default in the Synbios fixtures).
 
 ### 5.4 `delta` (`A`)
 
@@ -112,7 +116,7 @@ If S-10 applies, same as delta with combined tag. Else omit-shaped key list with
 
 ### 5.6 `adaptive` (`U`)
 
-Encoder runs candidate families (`delta`, `refs`, `omit`, `positional`, `combined`), scores each line by **max tokenizer count** across lexicon tokenizers (tie-break shorter string), picks the winner, re-encodes once, and replaces the inner format tag with `U`. Decoder unwraps by substituting candidate tags (S-5).
+Encoder runs candidate families (`delta`, `refs`, `omit`, `positional`, `combined`), scores each line by **max tokenizer count** across lexicon tokenizers (tie-break shorter string), picks the winner, re-encodes once, and emits the winning line **without** prefixing format tag `U` (inner family tag remains visible). Decoder order is defined in S-5.
 
 Adaptive is normative for interoperability; it is not required for all senders. Fixed-family encoders are conformant if they satisfy S-5 round-trip.
 
@@ -134,13 +138,13 @@ Delta rule (locked): for `task.transition`, if prior snapshot matches `task_id` 
 
 Normative behavior:
 
-1. **Digest:** SHA-256 over UTF-8 bytes (string) or canonical JSON (object/array), first 16 hex chars.
+1. **Digest:** SHA-256 over a type-domain prefix followed by the serialized bytes, first 16 hex chars. The prefix is `string` plus a NUL byte for strings and `json` plus a NUL byte for objects/arrays. Serialization remains raw UTF-8 for strings and canonical JSON for objects/arrays. This distinguishes JSON text from the structured value it describes; the prefix is not counted toward the inline threshold.
 2. **Inline threshold:** serialized UTF-8 byte length &lt; 48 → always inline, no ref.
 3. **First publish:** value sent literally; digest marked published on wire.
 4. **Later mentions:** emit ref label if digest already published.
 5. **Ref allocation:** assign `#1`, `#2`, … in order for each new digest; skip labels already bound. Fallback `#h{seq}` only if the numeric pool is exhausted.
 
-Decoders observing inline large values register them for future ref resolution (`observe_inline`, `mark_from_wire`).
+Decoders observing inline large values register them for future ref resolution (`observe_inline`, `mark_from_wire`). Quoted values are registered after schema-based list coercion: a JSON-looking string in a string field remains a string. Both peers must use this typed identity rule; older experimental implementations require a fresh session with the updated codec.
 
 ## 8. Lexicon and decoder setup
 
@@ -180,13 +184,19 @@ schema:
 {...json...}
 ids:
 {...json...}
+hex:
+{...json...}
 defaults:
 {...json...}
+wire:
+{"fused_refs_cmd": true, "list_sep": ";"}
 ```
+
+`wire.fused_refs_cmd` selects fused `refs_cmd` lexemes versus `E`+cmd refs lines. `wire.list_sep` is the semicolon separator for bare `[a;b]` lists (committed profiles use `;`). `J:` lists do not use it.
 
 `schema` maps each command to ordered field name list. **Full schema** = all commands in profile. **Minimal schema** = only commands used in transcript (S-12).
 
-`ids` binds session ref tokens (`p`, `t`, `a`, `h`, `f`) to full id strings. Decoders MUST NOT rely on hard-coded fixture ids outside this block (S-14).
+`ids` binds session ref tokens (`p`, `t`, `a`, `h`, `f`) to full id strings. Optional `hex` binds short wire tokens to repeated hex digests (revision, artifact digest, etc.). Decoders MUST NOT rely on hard-coded fixture ids outside these blocks (S-14).
 
 `defaults` maps each command in the schema to its default payload fields (S-7). Minimal setup carries defaults only for commands present in the minimal schema.
 
@@ -199,7 +209,7 @@ Primary bench accounting (informative): **total cost = minimal setup tokens + me
 **Message form.** POST is UTF-8 text:
 
 1. **Ack line:** `POST ok <profile> <digest>` where `<profile>` is `abios/3` or negotiated legacy `sym3/1`, and `<digest>` is the first 16 hex chars of SHA-256 over the decoder-context body after CRLF→LF normalization and ensuring a trailing newline (no Unicode whitespace trim).
-2. **Body:** the minimal decoder context (profile header, `lexicon:`, `schema:`, `ids:`, and `defaults:` blocks) exactly as defined above.
+2. **Body:** the minimal decoder context (profile header, `lexicon:`, `schema:`, `ids:`, optional `hex`, `defaults:`, and `wire:` blocks) exactly as defined above.
 
 The ack line profile MUST match the body profile header. Legacy `sym3/1` is accepted only when the body begins with `sym3/1` and the ack names `sym3/1`.
 

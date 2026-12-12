@@ -5,6 +5,10 @@ entry per release: what changed, why, and how it was verified.
 
 ## Unreleased
 
+- **What:** ABIOS/3 string lists: bare `[a;b]` when #39's decoder reads them back exactly, otherwise a strict canonical `J:` JSON fallback; `S[` dropped (supersedes #53, design by qalam). The informative REFS decode rules text grows from **374** to **425** o200k tokens (bare and `J:` list rules, and unfused `E`+cmd refs lines unless setup `wire.fused_refs_cmd` is true), so refs-with-rules on 11 messages moves from **1139** to **1190** (fixture) and **1117** to **1168** (random ids, seed 1). Refs and adaptive totals are unchanged: **765** / **1721** / **6212** (random ids **743** / **1699** / **6189**).
+- **Why:** #39's list encoding lost data on some lists (#53). Unquoted `J:`-prefixed string fields from #39-era lines now fail closed.
+- **Verified:** `python3 -m unittest discover -s tests` (incl. `tests/test_rules_receipt.py`, which ties the 425 / 1190 / 1168 figures to the bench receipt), `python3 tests/run-tests.py`, `bench/run-abios-bench.py`, `scripts/protean-abios/fuzz_wire_lists.py --n 200000` (seeds 1 and 2).
+
 - **What:** ABIOS/3 integration — `SPEC-ABIOS-3.md`, `scripts/protean-abios/` reference codec, `tests/test_abios.py`, golden bench (`make bench` / `bench/results/abios-bench.json`), paper source (`paper/abios.md`), GitHub Pages templates under `site/`. Leak gate scans `site/` again; ABIOS/3 is repo-only until the ingredient manifest lists it.
 - **Why:** Token-aware shared-state command encoding with honest POST + minimal-setup accounting; record SYM-2P v2 dense supersession and external PR #6 negative constants.
 - **Verified:** `python3 tests/run-tests.py`, `python3 -m unittest discover -s tests -v`, `make bench` (Python 3.11+ in CI via `bench/run-abios-bench.py`).
@@ -81,6 +85,13 @@ entry per release: what changed, why, and how it was verified.
 - **Not changed:** `SPEC.md`. The publisher emits `sup` as a legal REF and the
   section 4 rule 2 shorthand is left as filed for the owner (`<id>.v<N-1>` is not
   expressible under L-5's grammar).
+- **Fix:** the internal-names gate reported a leak in every git worktree or
+  submodule checkout. Such a checkout has a `.git` pointer file holding the
+  absolute gitdir path, and the gate skipped `.git` only as a directory. It now
+  skips a file named `.git` too: git cannot commit a path by that name, so no
+  repository content is excluded. Both gate copies get the fix, and
+  `tests/test_gates.py` gains a case that plants a `.git` pointer file holding a
+  private path and expects a clean result.
 
 ## 1.0.0
 

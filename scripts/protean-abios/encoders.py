@@ -9,11 +9,12 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
 
-from canonical import ForgeMessage, canonical_payload, normalize_message
+from canonical import ForgeMessage, canonical_payload, coerce_wire_types, normalize_message
 from content_store import ContentStore
 from lexicon import Lexicon, load_lexicon
 from schema import POSITIONAL_ORDER
 from state import Sym3Session
+from wire_lists import J_PREFIX, decode_j_list, decode_string_list, encode_wire_list
 
 _QUOTED = re.compile(r'"((?:\\.|[^"\\])*)"')
 _REF_LABEL = re.compile(r"^#\d+$|^#h[0-9a-f]+$")
@@ -48,19 +49,6 @@ def _is_ref_label(token: str) -> bool:
 
 def _register_inline(content: ContentStore, value: str | list | dict) -> None:
     content.observe_inline(value)
-
-
-def _observe_quoted_wire_value(content: ContentStore, text: str) -> None:
-    """Register inline content using the same canonical measure as encode."""
-    if text.startswith("[") or text.startswith("{"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, (list, dict)):
-                _register_inline(content, parsed)
-                return
-        except json.JSONDecodeError:
-            pass
-    _register_inline(content, text)
 
 
 def _is_delta_short_form(parts: list[WireToken], lex: Lexicon) -> bool:
@@ -108,9 +96,9 @@ def _string_must_quote(value: str, session: Sym3Session) -> bool:
         return True
     if value.isdigit():
         return True
-    if value in {"p", "t", "a", "h", "f"}:
+    if value in {"p", "t", "a", "h", "f", "v", "g"}:
         return True
-    if value.startswith("[") or value.startswith("{"):
+    if value.startswith("[") or value.startswith("{") or value.startswith(J_PREFIX):
         return True
     if _is_ref_label(value):
         return True
@@ -134,7 +122,16 @@ def _escape_token(value: Any, session: Sym3Session, content: ContentStore, use_r
         return "1" if value else "0"
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return str(int(value)) if isinstance(value, int) or value == int(value) else str(value)
-    if isinstance(value, (list, dict)):
+    if isinstance(value, list):
+        list_sep = session.list_sep
+        if use_refs:
+            published = session.content.ref_if_published(value)
+            if isinstance(published, str) and published in session.content.ref_to_digest:
+                return published
+            return _escape_token(published, session, content, False)
+        _register_inline(content, value)
+        return encode_wire_list(value, list_sep)
+    if isinstance(value, dict):
         blob = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         if use_refs:
             published = session.content.ref_if_published(value)
@@ -142,12 +139,15 @@ def _escape_token(value: Any, session: Sym3Session, content: ContentStore, use_r
                 return published
             return _escape_token(published, session, content, False)
         _register_inline(content, value)
-        if " " in blob or "\n" in blob or "\r" in blob:
+        if "\n" in blob or "\r" in blob or " " in blob:
             return _quote(blob)
         return blob
     if isinstance(value, str):
         if _is_ref_label(value):
             return _quote(value)
+        alias = session.hex_alias_for(value)
+        if alias is not None:
+            return alias
         if use_refs:
             published = session.content.ref_if_published(value)
             if isinstance(published, str) and published in session.content.ref_to_digest and published != value:
@@ -191,6 +191,39 @@ class WireToken:
     quoted: bool
 
 
+def _scan_wire_list_token(line: str, start: int) -> int:
+    """Wire [a;b] lists: token ends at the first ] followed by space or end-of-line."""
+    i = start + 1
+    while i < len(line):
+        if line[i] == "\\" and i + 1 < len(line):
+            i += 2
+            continue
+        if line[i] == "]":
+            nxt = i + 1
+            if nxt >= len(line) or line[nxt] == " ":
+                return i + 1
+        i += 1
+    raise ValueError("unclosed [ in wire line")
+
+
+def _scan_bracket_token(line: str, start: int, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    i = start
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\" and i + 1 < len(line):
+            i += 2
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise ValueError(f"unclosed {open_ch} in wire line")
+
+
 def _split_line(line: str) -> list[WireToken]:
     parts: list[WireToken] = []
     i = 0
@@ -205,6 +238,21 @@ def _split_line(line: str) -> list[WireToken]:
             i = m.end()
             if i < len(line) and line[i] != " ":
                 raise ValueError("bad quoted token spacing")
+            if i < len(line) and line[i] == " ":
+                i += 1
+            continue
+        if line[i] == "[":
+            end = _scan_wire_list_token(line, i)
+            parts.append(WireToken(line[i:end], quoted=False))
+            i = end
+            if i < len(line) and line[i] == " ":
+                i += 1
+            continue
+        if line[i] == "{":
+            close = "}"
+            end = _scan_bracket_token(line, i, line[i], close)
+            parts.append(WireToken(line[i:end], quoted=False))
+            i = end
             if i < len(line) and line[i] == " ":
                 i += 1
             continue
@@ -226,10 +274,16 @@ def _token_texts(tokens: list[WireToken]) -> list[str]:
     return [t.text for t in tokens]
 
 
-def _unescape_token(token: WireToken, session: Sym3Session, content: ContentStore) -> Any:
+def _unescape_token(
+    token: WireToken, session: Sym3Session, content: ContentStore,
+    *, action: str | None = None, key: str | None = None,
+) -> Any:
     if token.quoted:
-        _observe_quoted_wire_value(content, token.text)
-        return token.text
+        value = token.text
+        if action is not None and key is not None:
+            value = coerce_wire_types(action, {key: value})[key]
+        _register_inline(content, value)
+        return value
     raw = token.text
     if raw == "":
         raise ValueError("empty wire token")
@@ -239,10 +293,21 @@ def _unescape_token(token: WireToken, session: Sym3Session, content: ContentStor
         return content.resolve(raw)
     if _is_ref_label(raw):
         raise ValueError(f"unknown content ref {raw!r}")
+    hex_val = session.resolve_hex_alias(raw)
+    if hex_val is not None:
+        return hex_val
     if raw in {"p", "t", "a", "h", "f"}:
         _, rid = session.resolve_ref(raw)
         return rid
+    if raw.startswith(J_PREFIX):
+        decoded_list = decode_j_list(raw, session.list_sep)
+        _register_inline(content, decoded_list)
+        return decoded_list
     if raw.startswith("[") or raw.startswith("{"):
+        wire_list = decode_string_list(raw, session.list_sep)
+        if wire_list is not None:
+            _register_inline(content, wire_list)
+            return wire_list
         try:
             val = json.loads(raw)
             _register_inline(content, val)
@@ -334,7 +399,7 @@ class PositionalEncoder(Encoder):
             raise ValueError(f"positional arity mismatch for {action}: expected {len(order)}, got {len(vals)}")
         payload: dict[str, Any] = {}
         for key, tok in zip(order, vals):
-            payload[key] = _unescape_token(tok, session, session.content)
+            payload[key] = _unescape_token(tok, session, session.content, action=action, key=key)
         return self._finish_decode(action, payload)
 
 
@@ -369,7 +434,7 @@ class OmitEncoder(Encoder):
             raise ValueError(f"omit arity mismatch for {action}")
         payload: dict[str, Any] = {}
         for key, tok in zip(keys, vals):
-            payload[key] = _unescape_token(tok, session, session.content)
+            payload[key] = _unescape_token(tok, session, session.content, action=action, key=key)
         return self._finish_decode(action, session.restore_defaults(action, payload))
 
     def decode(self, line: str, session: Sym3Session) -> ForgeMessage:
@@ -380,24 +445,43 @@ class OmitEncoder(Encoder):
 class RefsEncoder(Encoder):
     tag_name = "refs"
 
+    def _refs_prefix(self, action: str, session: Sym3Session) -> str:
+        if session.fused_refs_cmd:
+            return self.lex.refs_cmd_lexeme(action)
+        return f"{self.tag}{_lex_cmd(self.lex, action)}"
+
+    def _split_refs_line(self, line: str, session: Sym3Session) -> tuple[str, str]:
+        matches = [
+            (action, fused)
+            for action, fused in self.lex.refs_cmd.items()
+            if line.startswith(fused)
+        ]
+        if not matches:
+            raise ValueError("unknown refs command prefix")
+        matches.sort(key=lambda item: len(item[1]), reverse=True)
+        action, fused = matches[0]
+        rest = line[len(fused) :]
+        if rest and not rest.startswith(" "):
+            raise ValueError("bad refs line spacing")
+        return action, rest[1:] if rest else rest
+
     def encode(self, action: str, payload: dict[str, Any], session: Sym3Session) -> str:
         self._validate_encode(action, payload)
         full = canonical_payload(action, payload)
         order = self.schema[action]
         vals = [_escape_token(full[k], session, session.content, use_refs=True) for k in order]
-        return f"{self.tag}{_lex_cmd(self.lex, action)} {' '.join(vals)}"
+        return f"{self._refs_prefix(action, session)} {' '.join(vals)}"
 
-    def _decode_positional(self, parts: list[WireToken], session: Sym3Session) -> ForgeMessage:
+    def _decode_positional(self, parts: list[WireToken], session: Sym3Session, action: str) -> ForgeMessage:
         if not parts:
             raise ValueError("empty refs line")
-        action = _cmd_from_lex(self.lex, parts[0].text)
         order = self.schema[action]
-        vals = parts[1:]
+        vals = parts
         if len(vals) != len(order):
             raise ValueError(f"refs arity mismatch for {action}")
         payload: dict[str, Any] = {}
         for key, tok in zip(order, vals):
-            val = _unescape_token(tok, session, session.content)
+            val = _unescape_token(tok, session, session.content, action=action, key=key)
             if (
                 not tok.quoted
                 and isinstance(val, str)
@@ -408,8 +492,16 @@ class RefsEncoder(Encoder):
         return self._finish_decode(action, payload)
 
     def decode(self, line: str, session: Sym3Session) -> ForgeMessage:
-        body = _require_tag(line, self.tag)
-        return self._decode_positional(_split_line(body), session)
+        if not session.fused_refs_cmd:
+            body = _require_tag(line, self.tag)
+            parts = _split_line(body)
+            if not parts:
+                raise ValueError("empty refs line")
+            action = _cmd_from_lex(self.lex, parts[0].text)
+            return self._decode_positional(parts[1:], session, action)
+        action, rest = self._split_refs_line(line, session)
+        parts = _split_line(rest) if rest else []
+        return self._decode_positional(parts, session, action)
 
 
 class DeltaEncoder(Encoder):
@@ -491,7 +583,7 @@ class CombinedEncoder(Encoder):
                 raise ValueError(f"combined omit arity mismatch for {action}")
             payload: dict[str, Any] = {}
             for key, tok in zip(keys, vals):
-                val = _unescape_token(tok, session, session.content)
+                val = _unescape_token(tok, session, session.content, action=action, key=key)
                 if (
                     not tok.quoted
                     and isinstance(val, str)
@@ -500,7 +592,7 @@ class CombinedEncoder(Encoder):
                     val = session.content.resolve(val)
                 payload[key] = val
             return self._finish_decode(action, session.restore_defaults(action, payload))
-        return RefsEncoder(self.lex, self.schema)._decode_positional(parts, session)
+        return RefsEncoder(self.lex, self.schema)._decode_positional(parts[1:], session, action)
 
 
 @dataclass
@@ -516,6 +608,9 @@ def _snapshot_content(session: Sym3Session) -> ContentStore:
 
 def _restore_content(session: Sym3Session, snap: ContentStore) -> None:
     session.content = snap
+
+
+_ADAPTIVE_DECODE_ORDER = ("refs", "delta", "combined", "omit", "positional")
 
 
 class AdaptiveEncoder(Encoder):
@@ -566,10 +661,16 @@ class AdaptiveEncoder(Encoder):
     def decode(self, line: str, session: Sym3Session) -> ForgeMessage:
         snap = _snapshot_content(session)
         try:
-            for name, tag in self.lex.format_tags.items():
-                if name == "adaptive":
+            for name in _ADAPTIVE_DECODE_ORDER:
+                if name == "refs":
+                    try:
+                        if session.fused_refs_cmd or "refs" in self.lex.format_tags:
+                            return RefsEncoder(self.lex, self.schema).decode(line, session)
+                    except (ValueError, KeyError):
+                        continue
                     continue
-                if line.startswith(tag):
+                tag = self.lex.format_tags.get(name)
+                if tag and line.startswith(tag):
                     return _encoder_by_name(name, self.lex, self.schema).decode(line, session)
             raise ValueError("cannot decode adaptive line: missing format tag")
         except Exception:
@@ -611,19 +712,45 @@ def all_encoders(
     }
 
 
-def fresh_session() -> Sym3Session:
+def fresh_session(
+    session_ids: dict[str, str] | None = None,
+    hex_aliases: dict[str, str] | None = None,
+    *,
+    fused_refs_cmd: bool = True,
+    list_sep: str = ";",
+) -> Sym3Session:
     """Session ids aligned with synbios/sym2p bench lifecycle fixtures."""
+    from decoder_context import fixture_session_ids
+
     session = Sym3Session()
-    session.project_id = "a1" * 16
-    session.task_id = "b2" * 16
-    session.agent_id = "c3" * 16
-    session.human_id = "d4" * 16
-    session.artifact_id = "e5" * 16
+    ids = session_ids if session_ids is not None else fixture_session_ids()
+    session.project_id = ids.get("project_id", "")
+    session.task_id = ids.get("task_id", "")
+    session.agent_id = ids.get("agent_id", "")
+    session.human_id = ids.get("human_id", "")
+    session.artifact_id = ids.get("artifact_id", "")
+    session.hex_aliases = dict(hex_aliases if hex_aliases is not None else {})
+    session.fused_refs_cmd = fused_refs_cmd
+    session.list_sep = list_sep
     return session
 
 
-def encode_transcript(encoder: Encoder, messages: list[ForgeMessage]) -> list[str]:
-    session = fresh_session()
+def encode_transcript(
+    encoder: Encoder,
+    messages: list[ForgeMessage],
+    session: Sym3Session | None = None,
+    *,
+    session_ids: dict[str, str] | None = None,
+    hex_candidates: dict[str, str] | None = None,
+    wire_plan: "RefsWirePlan | None" = None,
+) -> list[str]:
+    if session is None:
+        from decoder_context import fixture_session_ids, infer_hex_candidates, plan_refs_wire
+
+        ids = session_ids if session_ids is not None else fixture_session_ids()
+        candidates = hex_candidates if hex_candidates is not None else infer_hex_candidates(messages)
+        plan = wire_plan or plan_refs_wire(messages, ids, candidates, encoder.lex)
+        session = fresh_session(ids, plan.hex_aliases, fused_refs_cmd=plan.fused_refs_cmd)
     lines: list[str] = []
     for action, payload in messages:
         lines.append(encoder.encode(action, payload, session))
@@ -635,11 +762,20 @@ def decode_transcript(
     encoder: Encoder,
     lines: list[str],
     setup: "DecoderSetup | None" = None,
+    *,
+    messages: list[ForgeMessage] | None = None,
+    session_ids: dict[str, str] | None = None,
 ) -> list[ForgeMessage]:
     from decoder_context import session_from_setup
 
     if setup is not None:
         session = session_from_setup(setup)
+    elif messages is not None:
+        from decoder_context import fixture_session_ids, infer_hex_candidates, plan_refs_wire
+
+        ids = session_ids if session_ids is not None else fixture_session_ids()
+        plan = plan_refs_wire(messages, ids, infer_hex_candidates(messages), encoder.lex)
+        session = fresh_session(ids, plan.hex_aliases, fused_refs_cmd=plan.fused_refs_cmd)
     else:
         session = fresh_session()
     out: list[ForgeMessage] = []
