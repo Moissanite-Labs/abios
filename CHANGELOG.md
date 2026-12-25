@@ -45,6 +45,15 @@ entry per release: what changed, why, and how it was verified.
   A prediction that misses a required field now still gets schema defaults restored
   for its other fields; before, one missing field forfeited credit on every
   default-valued field.
+- **Fix:** the partial-credit scores iterate over the expected positions only, so an
+  otherwise exact reply with an appended duplicate row still scored 1.0/1.0 and the CLI
+  passed it. `score_predictions` now also reports `contract` (one row per wire line,
+  exactly the keys `cmd` and `payload`, schema defaults filled in) and `strict_ok`
+  (contract kept and every message exact). The partial-credit metrics are unchanged.
+  The CLI always exits 1 when the row count differs from the wire lines, and `--strict`
+  also requires `strict_ok`. Offline tests use the oracle reply, `oracle + [oracle[-1]]`,
+  an extra top-level key, and omitted defaults; each of three mutations of the new
+  checks fails at least one test.
 
 - **What:** `scripts/protean-sym2p/sym-publish.py`, the write-once object
   publisher (stdlib only): it assigns `v`, `sup`, `hash`, `by`, and `at`,

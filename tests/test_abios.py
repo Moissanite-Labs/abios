@@ -8,6 +8,7 @@ ABIOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"
 sys.path.insert(0, os.path.normpath(ABIOS))
 
 from canonical import canonical_payload, messages_equal, normalize_message  # noqa: E402
+import comprehension  # noqa: E402
 from comprehension import build_prompt, parse_predictions, score_predictions  # noqa: E402
 from decoder_context import FORMAT_HEADER, parse_decoder_context, render_decoder_context, setup_sizes  # noqa: E402
 from encoders import all_encoders, decode_transcript, encode_transcript  # noqa: E402
@@ -623,6 +624,88 @@ class AbiosComprehensionHarnessTests(unittest.TestCase):
         predicted = [{"cmd": "task.create", "payload": {"project_id": "p", "title": "t", "criteria": ["c"]}}]
         score = score_predictions(expected, predicted)
         self.assertEqual((score["message_exact"], score["field_accuracy"]), (1.0, 1.0))
+
+    def _oracle(self):
+        _, expected = build_prompt("refs", lifecycle_11())
+        return expected, json.loads(json.dumps(expected))
+
+    def test_oracle_keeps_the_transcript_contract(self):
+        expected, oracle = self._oracle()
+        score = score_predictions(expected, oracle)
+        self.assertTrue(score["strict_ok"])
+        self.assertTrue(score["contract"]["ok"])
+        self.assertEqual(score["contract"]["extra_rows"], 0)
+
+    def test_appended_row_keeps_partial_credit_but_fails_the_contract(self):
+        expected, oracle = self._oracle()
+        score = score_predictions(expected, oracle + [oracle[-1]])
+        # Partial credit is per expected position, so it does not move ...
+        self.assertEqual((score["message_exact"], score["field_accuracy"]), (1.0, 1.0))
+        self.assertEqual(score["predicted"], len(expected) + 1)
+        # ... but the reply is not one row per wire line, so no strict claim.
+        self.assertFalse(score["contract"]["row_count_ok"])
+        self.assertEqual(score["contract"]["extra_rows"], 1)
+        self.assertFalse(score["strict_ok"])
+        short = score_predictions(expected, oracle[:-1])
+        self.assertFalse(short["contract"]["row_count_ok"])
+        self.assertFalse(short["strict_ok"])
+
+    def test_unexpected_top_level_keys_fail_the_contract_not_the_scores(self):
+        expected, oracle = self._oracle()
+        oracle[3]["note"] = "extra"
+        score = score_predictions(expected, oracle)
+        self.assertEqual((score["message_exact"], score["field_accuracy"]), (1.0, 1.0))
+        self.assertFalse(score["contract"]["rows_well_formed"])
+        self.assertEqual(score["contract"]["malformed_rows"], 1)
+        self.assertFalse(score["strict_ok"])
+        _, bare = self._oracle()
+        bare[0] = {"cmd": bare[0]["cmd"]}  # no payload key at all
+        self.assertFalse(score_predictions(expected, bare)["contract"]["rows_well_formed"])
+
+    def test_omitted_defaults_keep_scores_but_fail_the_contract(self):
+        from canonical import SCHEMA_DEFAULTS
+
+        expected, oracle = self._oracle()
+        dropped = 0
+        for item in oracle:
+            for key, value in SCHEMA_DEFAULTS.get(item["cmd"], {}).items():
+                if item["payload"].get(key) == value:
+                    del item["payload"][key]
+                    dropped += 1
+        self.assertGreater(dropped, 0)
+        score = score_predictions(expected, oracle)
+        self.assertEqual(score["message_exact"], 1.0)  # intentionally normalised
+        self.assertFalse(score["contract"]["defaults_filled"])
+        self.assertGreater(score["contract"]["rows_missing_defaults"], 0)
+        self.assertFalse(score["strict_ok"])
+
+    def test_cli_exit_status_follows_the_contract(self):
+        import contextlib
+        import io
+        import tempfile
+        from pathlib import Path
+
+        expected, oracle = self._oracle()
+
+        def run(reply, *extra):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "reply.json"
+                path.write_text(json.dumps(reply), encoding="utf-8")
+                argv = ["comprehension.py", "--encoder", "refs", "--predictions", str(path), *extra]
+                old, sys.argv = sys.argv, argv
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        return comprehension.main()
+                finally:
+                    sys.argv = old
+
+        self.assertEqual(run(oracle), 0)
+        self.assertEqual(run(oracle, "--strict"), 0)
+        self.assertEqual(run(oracle + [oracle[-1]]), 1)  # row count fails even without --strict
+        noted = json.loads(json.dumps(oracle))
+        noted[0]["note"] = "x"
+        self.assertEqual(run(noted), 0)  # partial-credit gate unchanged
+        self.assertEqual(run(noted, "--strict"), 1)
 
     def test_parse_predictions_accepts_fenced_reply(self):
         self.assertEqual(parse_predictions('```json\n[{"cmd": "x"}]\n```'), [{"cmd": "x"}])

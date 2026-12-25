@@ -90,12 +90,56 @@ def _json_equal(a: Any, b: Any) -> bool:
     return a == b
 
 
+def check_contract(expected: list[dict[str, Any]], predicted: list[Any]) -> dict[str, Any]:
+    """Strict transcript contract, separate from the partial-credit metrics.
+
+    The prompt asks for one object per wire line, each with exactly the keys "cmd" and
+    "payload", and the full payload with schema defaults filled in. The partial-credit
+    scores normalise a reply (they restore omitted defaults and ignore other keys), so
+    they cannot say whether the reply kept that contract. This does:
+
+    row_count_ok:    len(predicted) == len(expected). An appended or dropped row fails.
+    rows_well_formed: every row is a dict whose keys are exactly cmd and payload, with a
+                     dict payload. Extra top-level keys fail.
+    defaults_filled: every row's payload contains every schema-default field of its cmd.
+    ok:              all three.
+    """
+    malformed = sum(
+        1 for row in predicted
+        if not (isinstance(row, dict) and set(row) == {"cmd", "payload"} and isinstance(row["payload"], dict))
+    )
+    missing_defaults = 0
+    for row in predicted:
+        if not (isinstance(row, dict) and isinstance(row.get("payload"), dict)):
+            continue
+        cmd = row.get("cmd")
+        defaults = SCHEMA_DEFAULTS.get(cmd, {}) if isinstance(cmd, str) else {}
+        if any(key not in row["payload"] for key in defaults):
+            missing_defaults += 1
+    result = {
+        "row_count_ok": len(predicted) == len(expected),
+        "rows_well_formed": malformed == 0,
+        "defaults_filled": missing_defaults == 0,
+        "extra_rows": max(len(predicted) - len(expected), 0),
+        "malformed_rows": malformed,
+        "rows_missing_defaults": missing_defaults,
+    }
+    result["ok"] = result["row_count_ok"] and result["rows_well_formed"] and result["defaults_filled"]
+    return result
+
+
 def score_predictions(expected: list[dict[str, Any]], predicted: list[Any]) -> dict[str, Any]:
     """Score by position. Missing predictions count as wrong; extra ones are reported.
 
     message_exact: share of messages whose cmd and full canonical payload match.
     field_accuracy: share of expected slots (cmd plus each payload field) that match.
     Values are compared with _json_equal, so [1] and [true] are different answers.
+
+    These two metrics are partial credit over the expected positions only: an appended
+    duplicate row does not change them. `contract` reports whether the reply kept the
+    one-row-per-line, exact-keys, defaults-filled shape the prompt asks for, and
+    `strict_ok` is true only when it did and every message is exact. Claim strict decode
+    on `strict_ok`, not on message_exact.
     """
     exact = 0
     fields_ok = 0
@@ -106,11 +150,15 @@ def score_predictions(expected: list[dict[str, Any]], predicted: list[Any]) -> d
         fields_ok += _json_equal(cmd, exp["cmd"])
         fields_ok += sum(1 for k, v in exp["payload"].items() if k in payload and _json_equal(payload[k], v))
         exact += _json_equal(cmd, exp["cmd"]) and _json_equal(payload, exp["payload"])
+    contract = check_contract(expected, predicted)
+    message_exact = exact / len(expected) if expected else 0.0
     return {
         "messages": len(expected),
         "predicted": len(predicted),
-        "message_exact": exact / len(expected) if expected else 0.0,
+        "message_exact": message_exact,
         "field_accuracy": fields_ok / fields_total if fields_total else 0.0,
+        "contract": contract,
+        "strict_ok": bool(expected) and contract["ok"] and exact == len(expected),
     }
 
 
@@ -145,6 +193,8 @@ def main() -> int:
     parser.add_argument("--predictions", help="score a saved model reply instead of calling an API")
     parser.add_argument("--min-accuracy", type=float, default=0.8,
                         help="exit 1 if message_exact is below this (default 0.8)")
+    parser.add_argument("--strict", action="store_true",
+                        help="also exit 1 unless the reply keeps the transcript contract and every message is exact")
     args = parser.parse_args()
     user, expected = build_prompt(args.encoder, FIXTURES[args.fixture]())
     if args.dry_run:
@@ -172,6 +222,12 @@ def main() -> int:
     score.update(encoder=args.encoder, fixture=args.fixture,
                  model=None if args.predictions else args.model)
     print(json.dumps(score, sort_keys=True))
+    if not score["contract"]["row_count_ok"]:
+        # A reply with extra or missing rows is not a transcript decode, whatever the
+        # per-position scores say, so it never passes on partial credit alone.
+        return 1
+    if args.strict and not score["strict_ok"]:
+        return 1
     return 0 if score["message_exact"] >= args.min_accuracy else 1
 
 
