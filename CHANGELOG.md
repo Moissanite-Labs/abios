@@ -5,6 +5,10 @@ entry per release: what changed, why, and how it was verified.
 
 ## Unreleased
 
+- **What:** New GitHub Pages site. The home page has interactive figures: a session player that shows JSON and ABIOS token by token, a step-by-step view of each compression rule, a POST check that runs in the browser, running totals with adjustable conditions, and the six line styles side by side. The spec, paper and reproduce pages now show the full documents. SYM-2P has its own page. `site/build_data.py` generates the figure data from the reference encoders, and `site/inject_version.py` stamps assets with a content hash.
+- **Why:** The old pages described the format in long text, and three of them were only links. The published `gh-pages` branch still shows SYM-2P.
+- **Verified:** `python3 -m unittest discover -s tests` (incl. the new `tests/test_site_build.py`, which rebuilds every page and compares the figure data with the bench receipt), `python3 tests/run-tests.py`, `bench/run-abios-bench.py`, `gates/protean-sym2p/check-internal-names.py`. Checked in Chromium at 390, 768 and 1280 px, light and dark.
+
 - **What:** ABIOS/3 string lists: bare `[a;b]` when #39's decoder reads them back exactly, otherwise a strict canonical `J:` JSON fallback; `S[` dropped (supersedes #53, design by qalam). The informative REFS decode rules text grows from **374** to **425** o200k tokens (bare and `J:` list rules, and unfused `E`+cmd refs lines unless setup `wire.fused_refs_cmd` is true), so refs-with-rules on 11 messages moves from **1139** to **1190** (fixture) and **1117** to **1168** (random ids, seed 1). Refs and adaptive totals are unchanged: **765** / **1721** / **6212** (random ids **743** / **1699** / **6189**).
 - **Why:** #39's list encoding lost data on some lists (#53). Unquoted `J:`-prefixed string fields from #39-era lines now fail closed.
 - **Verified:** `python3 -m unittest discover -s tests` (incl. `tests/test_rules_receipt.py`, which ties the 425 / 1190 / 1168 figures to the bench receipt), `python3 tests/run-tests.py`, `bench/run-abios-bench.py`, `scripts/protean-abios/fuzz_wire_lists.py --n 200000` (seeds 1 and 2).
