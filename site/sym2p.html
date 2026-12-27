@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SYM-2P packets</title>
+<meta name="description" content="SYM-2P is the older message format in the ABIOS repository: checked JSON packets for messages between agents, plus an experimental symbolic version.">
+<meta name="theme-color" content="#1424b4">
+<link rel="icon" href="favicon.svg?v=fd07aa40" type="image/svg+xml">
+<link rel="stylesheet" href="styles-abios.css?v=12ee2241">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 34 20" aria-hidden="true"><rect width="34" height="6" rx="1.5" opacity=".45"/><rect y="8" width="25" height="4" rx="1.5" opacity=".7"/><rect y="14" width="9" height="6" rx="1.5"/></svg>ABIOS</a>
+  <nav aria-label="Main">
+    <a href="abios.html">Results</a>
+    <a href="spec-abios-3.html">Spec</a>
+    <a href="paper.html">Paper</a>
+    <a href="reproduce.html">Reproduce</a>
+    <a href="sym2p.html" aria-current="page">SYM-2P</a>
+    <a href="https://github.com/Moissanite-Labs/abios">GitHub</a>
+  </nav>
+</header>
+<div class="masthead">
+  <h1>SYM-2P packets</h1>
+  <p>SYM-2P is the older format in this repository, also called ABIOS/1. Version 1 is a JSON packet with strict rules and is still in use. Version 2 replaced JSON with symbols and was dropped.</p>
+</div>
+<main id="main">
+<section class="band">
+  <div class="split">
+    <div>
+      <h2>Version 1: a packet that can be checked</h2>
+      <p class="lead">One JSON object per line, with a fixed set of fields in a fixed order. A script can tell you whether a packet is valid before anyone acts on it.</p>
+      <ul class="list">
+        <li>Each packet does one thing, such as assign, verify or approve.</li>
+        <li>Each change names the version it builds on, so a stale update is rejected and never merged silently.</li>
+        <li>An expired or missing approval is an error.</li>
+        <li>Published objects are never edited in place. A change creates a new version.</li>
+      </ul>
+      <p style="margin-top:20px"><a href="https://github.com/Moissanite-Labs/abios/blob/main/SPEC.md">Read the SYM-2P/1.0 spec</a></p>
+    </div>
+    <pre tabindex="0"><code>{
+  "v": 2,
+  "id": "b441",
+  "tk": "mr1",
+  "prj": "sym2integration",
+  "f": "cos",
+  "t": "builder",
+  "a": "assign",
+  "s": "mr1",
+  "st": "proposed",
+  "cf": 88,
+  "cov": 70,
+  "cond": [
+    "scope: implement SYM-2P/1.0 sections 3-5 only",
+    "constraint: no existing path may be modified",
+    "acceptance: validator exits 0 on valid fixtures,
+     non-zero on invalid"
+  ],
+  "rq": "ack",
+  "base": "mr1:v1",
+  "exp": 40,
+  "ext": {"sym2p": {"rev": "1.0"}}
+}</code></pre>
+  </div>
+  <p class="note" style="margin-top:20px">Shown on several lines to make it readable. On the wire it is a single line.</p>
+</section>
+
+<section class="band field">
+  <div class="split">
+    <div>
+      <h2>Install and check a packet</h2>
+      <p class="lead">The tools need only Python and Bash. The installer makes no network calls and prints every path it writes.</p>
+      <p>The validator exits with 0 when every packet is valid, 1 when at least one is not, and 2 when it could not run.</p>
+    </div>
+    <pre tabindex="0"><code>bash install.sh --target &lt;dir&gt; --dry-run
+bash install.sh --target &lt;dir&gt;
+
+python3 scripts/protean-sym2p/sym-validate.py \
+  templates/protean-sym2p/brief-packet.json</code></pre>
+  </div>
+</section>
+
+<section class="band">
+  <h2>Version 2: the experiment with symbols</h2>
+  <p class="lead">Version 2 carried the same assignment as numbers separated by bars. Pick a part of the line to see what it means.</p>
+  <div class="packet" id="k-line"></div>
+  <h3 id="k-name" style="margin-top:24px" aria-live="polite"></h3>
+  <p id="k-text" style="margin-top:6px" aria-live="polite"></p>
+  <noscript><p>The field list is in <a href="https://github.com/Moissanite-Labs/abios/blob/main/SPEC-V2-DRAFT.md">SPEC-V2-DRAFT.md</a>.</p></noscript>
+  <div class="two">
+    <div>
+      <h3>Why it was dropped</h3>
+      <p style="margin-top:12px">The line is short in characters but not in tokens. Tokenizers are built for ordinary words and split unusual symbols into many pieces. On 11 messages, version 2 took 1,415 tokens and compact JSON took 738. ABIOS/3 starts from the token count instead.</p>
+    </div>
+    <div>
+      <h3>What is still there</h3>
+      <p style="margin-top:12px">The repository keeps the version 2 parser, validator, converter and English renderer. The draft also covers simple reasoning steps, such as naming a value and branching on it, and an optional checksum for packets that pass through other machines.</p>
+      <p><a href="https://github.com/Moissanite-Labs/abios/blob/main/SPEC-V2-DRAFT.md">Read the version 2 draft</a><br><a href="https://github.com/Moissanite-Labs/abios/blob/main/VISION.md">Read the original vision</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="band field">
+  <h2>Still open</h2>
+  <ul class="list">
+    <li>Nothing proves who sent a packet. Signing is not built.</li>
+    <li>The model test for version 2 was written but never run, so there is no evidence that symbols help models reason.</li>
+    <li>Nine open questions about version 1 are listed in section 10 of its spec.</li>
+  </ul>
+</section>
+</main>
+<footer class="foot">
+  <p>ABIOS is an open source project by <a href="https://github.com/Moissanite-Labs">Moissanite Labs</a>, under the MIT license.</p>
+  <p><a href="https://github.com/Moissanite-Labs/abios">Source on GitHub</a></p>
+</footer>
+<script src="abios-site.js?v=a9f9e783"></script>
+</body>
+</html>

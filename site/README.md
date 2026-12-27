@@ -1,36 +1,41 @@
 # GitHub Pages sources
 
-Static assets for https://moissanite-labs.github.io/abios/ (branch **`gh-pages`**, root deploy).
+Source for https://moissanite-labs.github.io/abios/, which is served from the root of the **`gh-pages`** branch.
 
-## Build (required before publish)
+| File | What it is |
+|---|---|
+| `*.template.html` | Page sources. Edit these. |
+| `header.partial`, `footer.partial` | Shared top and bottom of every page. |
+| `*.html` | Built pages. Don't edit these by hand. |
+| `styles-abios.css`, `abios-site.js` | Styles and the interactive figures. No libraries. |
+| `abios-data.js` | Generated data behind the figures: real encoder output and token counts. |
+| `inject_version.py` | Builds the pages. Standard library only. |
+| `build_data.py` | Generates `abios-data.js`. Needs `requirements-bench.txt`. |
+| `plex-*.woff2`, `plex-LICENSE.txt` | IBM Plex fonts (SIL Open Font License), served from the site itself. |
 
-From the repository root:
+## Build
 
 ```bash
-python3 site/inject_version.py
+python3 site/build_data.py       # only after an encoder, fixture or benchmark change
+python3 site/inject_version.py   # after any change under site/, or to a page source below
 ```
 
-This writes committed HTML from `*.template.html` and stamps `?v=<git short sha>` on CSS links.
+The spec, paper and reproduce pages are rendered from `SPEC-ABIOS-3.md`, `paper/abios.md` and `docs/REPRODUCE.md`. Rebuild after editing those files. `tests/test_site_build.py` fails when a committed page is out of date.
 
-## Publish to `gh-pages` (do not copy the whole `site/` tree)
+`build_data.py` stops if a session does not decode back to its original messages, or if a total differs from `bench/results/abios-bench.json`.
 
-Deploy **only** these built artifacts (plus anything `inject_version.py` emits alongside them):
-
-- `index.html`
-- `abios.html`
-- `paper.html`
-- `reproduce.html`
-- `spec-abios-3.html`
-- `404.html`
-- `favicon.svg`
-- `og-image.png`
-- `styles-abios.css`
-
-Do **not** publish `*.template.html`, `inject_version.py`, or stale `abios.pdf` (use `paper.html` generated from `paper/abios.md`).
-
-Example:
+## Preview
 
 ```bash
-python3 site/inject_version.py
-rsync -av --include='*.html' --include='*.css' --include='*.svg' --include='*.png' --exclude='*' site/ /path/to/gh-pages-checkout/
+python3 -m http.server --directory site 8000
+```
+
+## Publish
+
+Copy the built files to a checkout of `gh-pages`. The templates, partials and Python scripts stay behind.
+
+```bash
+cd site
+cp $(ls *.html | grep -v '\.template\.html$') *.css *.js *.svg *.png *.woff2 plex-LICENSE.txt \
+  /path/to/gh-pages-checkout/
 ```

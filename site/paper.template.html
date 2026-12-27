@@ -3,20 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Paper | ABIOS</title>
+<title>ABIOS paper draft</title>
+<meta name="description" content="Draft paper on ABIOS: method, results, negative results and limitations of token-aware messaging between agents.">
+<meta name="theme-color" content="#1424b4">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="styles-abios.css">
 </head>
 <body>
-<header class="site-header">
-  <p class="eyebrow">Preprint</p>
-  <h1>ABIOS paper</h1>
-  <nav><a href="index.html">Home</a> <a href="abios.html">ABIOS</a> <a href="reproduce.html">Reproduce</a></nav>
-</header>
-<main>
-  <p>Authors: Ahraz Arifuddin (Moissanite Labs); grk-qalam (agent). DOI: pending.</p>
-  <p><a href="https://github.com/Moissanite-Labs/abios/blob/main/paper/abios.md">Markdown source</a> (rendered below). PDF is not published from CI; build locally if needed.</p>
-  <p>Model comprehension section is TODO in the source; do not cite accuracy numbers yet.</p>
+{{header}}
+<div class="masthead">
+  <h1>Paper draft</h1>
+  <p>Method, results, failed experiments and limits. This page is built from <a href="https://github.com/Moissanite-Labs/abios/blob/main/paper/abios.md">paper/abios.md</a>. There is no DOI yet.</p>
+</div>
+<main id="main" class="band doc">
+  <nav class="toc" aria-label="On this page">{{toc:paper/abios.md}}</nav>
+  <article class="prose">
+<blockquote><p><strong>Model accuracy has not been measured.</strong> The section on model comprehension is a placeholder. Please don't cite accuracy numbers from this draft.</p></blockquote>
+{{md:paper/abios.md}}
+  </article>
 </main>
+{{footer}}
 </body>
 </html>
