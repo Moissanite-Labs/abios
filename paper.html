@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ABIOS paper draft</title>
+<meta name="description" content="Draft paper on ABIOS: method, results, negative results and limitations of token-aware messaging between agents.">
+<meta name="theme-color" content="#1424b4">
+<link rel="icon" href="favicon.svg?v=fd07aa40" type="image/svg+xml">
+<link rel="stylesheet" href="styles-abios.css?v=12ee2241">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 34 20" aria-hidden="true"><rect width="34" height="6" rx="1.5" opacity=".45"/><rect y="8" width="25" height="4" rx="1.5" opacity=".7"/><rect y="14" width="9" height="6" rx="1.5"/></svg>ABIOS</a>
+  <nav aria-label="Main">
+    <a href="abios.html">Results</a>
+    <a href="spec-abios-3.html">Spec</a>
+    <a href="paper.html" aria-current="page">Paper</a>
+    <a href="reproduce.html">Reproduce</a>
+    <a href="sym2p.html">SYM-2P</a>
+    <a href="https://github.com/Moissanite-Labs/abios">GitHub</a>
+  </nav>
+</header>
+<div class="masthead">
+  <h1>Paper draft</h1>
+  <p>Method, results, failed experiments and limits. This page is built from <a href="https://github.com/Moissanite-Labs/abios/blob/main/paper/abios.md">paper/abios.md</a>. There is no DOI yet.</p>
+</div>
+<main id="main" class="band doc">
+  <nav class="toc" aria-label="On this page"><a href="#abstract">Abstract</a><a href="#motivation">Motivation</a><a href="#prior-work">Prior work</a><a href="#method">Method</a><a href="#negative-results">Negative results</a><a href="#results">Results</a><a href="#model-comprehension">Model comprehension</a><a href="#limitations">Limitations</a><a href="#reproduction">Reproduction</a><a href="#references">References</a></nav>
+  <article class="prose">
+<blockquote><p><strong>Model accuracy has not been measured.</strong> The section on model comprehension is a placeholder. Please don't cite accuracy numbers from this draft.</p></blockquote>
+<p><strong>Authors:</strong> Ahraz Arifuddin (Moissanite Labs); grk-qalam (agent)</p>
+<h2 id="abstract">Abstract</h2>
+<p>Agent-to-agent traffic is billed by tokenizer output, not by human readability. ABIOS is a family of wire encodings for structured forge lifecycle commands that minimize <strong>o200k_base</strong> token cost under honest decoder setup accounting. Encoders share a tokenizer-tuned lexicon, session-scoped identifiers, optional content-addressed blobs, positional field schemas, default-value omission, and an adaptive mode that picks the cheapest variant per message. Primary totals count <strong>POST ack + decode-sufficient minimal setup + messages</strong>. On 11 synthetic lifecycle messages (fixture hex), ABIOS <strong>refs</strong> totals <strong>765</strong> versus <strong>738</strong> compact JSON (with <code>action</code> field) and <strong>686</strong> lossless English; with seeded random hex ids (seed 1) refs totals <strong>743</strong> versus JSON <strong>694</strong>. On 40- and 200-message transcripts refs totals <strong>1721</strong> and <strong>6212</strong> versus JSON <strong>5570</strong> and <strong>28498</strong>. Setup includes explicit session id bindings, optional <code>hex</code> aliases, wire options (<code>fused_refs_cmd</code>, <code>list_sep</code>), and schema defaults (S-12). REFS decode rules text (<code>decode_rules.py</code> REFS_DECODE_RULES) adds <strong>425</strong> o200k tokens (abbrev draft was 102 and incomplete). Negative results from SYM-2P v1 packets, SYM-2P v2 dense pilots, and multilingual lexicon candidates are reported. Model comprehension on the wire format remains under evaluation.</p>
+<h2 id="motivation">Motivation</h2>
+<p>Multi-agent systems exchange structured commands—task claims, artifact hashes, evidence bindings—at scale. When both endpoints are language models or model-backed services, the dominant cost is <strong>tokens on the wire</strong>, not bytes or JSON prettiness. Human operators rarely read raw agent traffic; protocols may use opaque tokens, positional fields, and shared state as long as decoders can reconstruct canonical payloads.</p>
+<p>ABIOS targets <strong>lossless</strong> reconstruction of forge commands relative to compact JSON baselines, while accepting one-time decoder context (lexicon slice + schema) that must be present or cached for decode. Comparisons use tokenizer-accurate counting, not character length or heuristics. The normative profile is <strong>ABIOS/3</strong> (<code>abios/3</code>, <code>SPEC-ABIOS-3.md</code>); the reference implementation lives under <code>scripts/protean-abios/</code>, with the Synbios forge schema isolated under <code>schemas/synbios/</code>.</p>
+<p><strong>Name.</strong> ABIOS stands for Agent BIOS—a shared layer so agents can exchange compressed traffic without restating context. The name nods to IBM's Advanced BIOS (April 1987, PS/2 line: CBIOS for real-mode DOS, ABIOS for protected-mode OS/2). That firmware ABIOS saw little use; the PS/2 era left VGA, PS/2 keyboard/mouse ports, and the 1.44 MB floppy as lasting standards. <strong>It does not claim ABIOS succeeded.</strong> Sessions open with <strong>POST</strong>, the one-time decode-context handshake (after the PC boot metaphor); POST tokens are counted in benchmark totals. ABIOS pairs with Synbios (<a href="https://github.com/Moissanite-Labs/synbios">github.com/Moissanite-Labs/synbios</a>). <strong>ABIOS/3</strong> is the forward profile; <strong>ABIOS/1 (formerly SYM-2P)</strong> v2 dense wire was dropped after unfavorable token counts versus JSON.</p>
+<h2 id="prior-work">Prior work</h2>
+<p><strong>Agora</strong> (<a href="https://arxiv.org/abs/2410.11905">arXiv:2410.11905</a>) describes hash-referenced, content-addressed agent envelopes; ABIOS <strong>refs</strong> follows a similar content-store pattern and is the closest prior-art row in our benchmark (11-message total <strong>1027</strong> including Agora setup).</p>
+<p><strong>TOON</strong> (<code>toon-format</code>) provides a compact textual serialization for nested structures; we include a TOON baseline on the same fixtures (<strong>809</strong> total on 11 messages with the in-repo fallback encoder when the package encoder is unavailable).</p>
+<p><strong>LLMLingua / LLMLingua-2</strong> compress natural-language prompts by dropping tokens; they optimize single-turn context, not a <strong>session</strong> with evolving shared state and repeated digests.</p>
+<p><strong>Chain of Draft</strong> motivates terse natural-language drafts for LLM I/O. We do <strong>not</strong> claim a CoD-style baseline in the bench: the row formerly labeled “terse English (CoD-style)” was renamed to <strong>English (lossless, key=value one-line)</strong>—a lossless <code>key=value</code> serialization that tokenizes to <strong>691</strong> on 11 messages, <strong>above</strong> lossless English (<strong>686</strong>), because repeated key names and JSON quoting dominate.</p>
+<p><strong>A2A</strong> and <strong>MCP</strong> standardize agent discovery and tool/context channels; ABIOS is complementary wire compression for an application-specific command stream, not a replacement for either protocol.</p>
+<p><strong>Multilingual tokenizer fertility:</strong> Petrov et al. (2023) show non-English text is not uniformly cheaper under byte-level BPE; our lexicon generator rejected non-English wire tokens that did not reduce <strong>o200k</strong> counts (see negative results).</p>
+<h2 id="method">Method</h2>
+<p>ABIOS messages are line-oriented text. A session tracks project, task, agent, and artifact identifiers; repeated UUIDs collapse to single-character wire tokens (<code>p</code>, <code>t</code>, <code>a</code>, …). A <strong>tokenizer-cost lexicon</strong> maps command names, status/kind enums, and format tags to strings chosen by minimum max-token count across configured encodings (primary: <strong>o200k_base</strong>).</p>
+<p><strong>State deltas:</strong> the delta encoder emits only fields that change relative to session state instead of full canonical payloads.</p>
+<p><strong>Content-addressed refs:</strong> large or repeated string/blob values hash to stable ref tokens once published in a session content store (Agora-like).</p>
+<p><strong>Positional schemas:</strong> fixed field order per command reduces key overhead.</p>
+<p><strong>Default omission:</strong> fields equal to schema defaults are dropped on the wire when safe.</p>
+<p><strong>Adaptive encoding:</strong> per message, the implementation selects the cheapest among delta, refs, positional, omit, and combined variants (format tag prefix on each line).</p>
+<p><strong>Decoder context:</strong> decoders need a <strong>decode-sufficient</strong> prefix: wire mappings for every command, status, kind, and format tag <strong>used in the transcript</strong> (for adaptive, all format tags). A <strong>full</strong> setup includes the committed lexicon JSON and complete positional schema; benchmarks report both. <strong>Cached†</strong> totals assume one-time billing of 10% of minimal setup (not API-measured).</p>
+<p>Round-trip goal: given decoder context + lines, reconstruct canonical JSON-equivalent payloads (<code>tests/test_abios.py</code> decodes with <strong>minimal context only</strong>). <strong>Decode-sufficient minimal context</strong> is the primary setup column in results. Rule <strong>L-18</strong> (no latent channel) from <code>SPEC.md</code> applies: setup is explicit text, not a hidden cache.</p>
+<h2 id="negative-results">Negative results</h2>
+<p><strong>SYM-2P v1 (this repo codec)</strong> on <code>lifecycle_11</code>: <strong>2719</strong> message tokens (primary total <strong>2719</strong>) versus compact JSON <strong>738</strong> (with <code>action</code> field)—SYM-2P JSON packets without shared-state compression are unsuitable for token billing.</p>
+<p><strong>SYM-2P v1 (synbios PR #6 pilot reference)</strong> on the same transcript shape: <strong>2720</strong> message tokens (recorded as a cross-repo check).</p>
+<p><strong>SYM-2P v2 dense (supersedes <code>SPEC-V2-DRAFT.md</code> for token efficiency):</strong> PR #6 pilot on 11 messages—session steady state <strong>1202</strong> message tokens, handshake setup <strong>213</strong>, total <strong>1415</strong> (still above JSON <strong>683</strong> messages-only in that pilot); <strong>raw v2 dense wire 3386</strong> message tokens without session amortization. v2 remains in the repo as a draft spec and tooling reference, not a migration target for token-aware agent sessions.</p>
+<p><strong>Multilingual / non-English lexicon candidates:</strong> words chosen for human brevity did not reduce <strong>o200k</strong> token counts versus ASCII wire tokens; the committed lexicon stays tokenizer-tuned.</p>
+<h2 id="results">Results</h2>
+<p>All numbers below are taken from <a href="https://github.com/Moissanite-Labs/abios/blob/main/docs/abios-bench.md">docs/abios-bench.md</a> (verified by <code>make bench</code> against committed tables). Primary accounting: <strong>POST ack + setup (min, decode-sufficient) + messages</strong>, <strong>o200k_base</strong>. Compact JSON includes an <code>action</code> field per message.</p>
+<h3 id="lifecycle-11-11-messages">lifecycle_11 (11 messages)</h3>
+<div class="scroll" tabindex="0"><table><thead><tr><th scope="col">Format</th><th scope="col">setup (min)</th><th scope="col">messages</th><th scope="col">total (primary)</th></tr></thead><tbody><tr><td>compact JSON</td><td>0</td><td>738</td><td>738</td></tr><tr><td>English (lossless)</td><td>0</td><td>686</td><td>686</td></tr><tr><td>English (lossless, key=value one-line)</td><td>0</td><td>691</td><td>691</td></tr><tr><td>ABIOS refs</td><td>569</td><td>196</td><td><strong>765</strong></td></tr><tr><td>ABIOS adaptive</td><td>569</td><td>196</td><td><strong>765</strong></td></tr><tr><td>Agora envelope</td><td>48</td><td>979</td><td>1027</td></tr><tr><td>TOON (approx fallback)</td><td>0</td><td>809</td><td>809</td></tr></tbody></table></div>
+<p>Under <strong>full</strong> setup + messages, ABIOS refs/adaptive totals exceed compact JSON at 11 messages. Cumulative crossover vs compact JSON: <strong>never</strong> on this transcript; vs lossless English: <strong>never</strong>.</p>
+<h3 id="lifecycle-40-40-messages">lifecycle_40 (40 messages)</h3>
+<div class="scroll" tabindex="0"><table><thead><tr><th scope="col">Format</th><th scope="col">total (primary)</th><th scope="col">total (cached†)</th></tr></thead><tbody><tr><td>compact JSON</td><td>5570</td><td>5570.0</td></tr><tr><td>English (lossless)</td><td>5242</td><td>5242.0</td></tr><tr><td>ABIOS adaptive</td><td><strong>1721</strong></td><td>1206.2</td></tr><tr><td>ABIOS refs</td><td><strong>1721</strong></td><td>1206.2</td></tr></tbody></table></div>
+<p>Cumulative crossover vs compact JSON: refs/adaptive <strong>12</strong> messages.</p>
+<h3 id="lifecycle-200-200-messages">lifecycle_200 (200 messages)</h3>
+<div class="scroll" tabindex="0"><table><thead><tr><th scope="col">Format</th><th scope="col">total (primary)</th><th scope="col">total (cached†)</th></tr></thead><tbody><tr><td>compact JSON</td><td>28498</td><td>28498.0</td></tr><tr><td>English (lossless)</td><td>26754</td><td>26754.0</td></tr><tr><td>ABIOS adaptive</td><td><strong>6212</strong></td><td>5651.3</td></tr><tr><td>ABIOS refs</td><td><strong>6212</strong></td><td>5651.3</td></tr></tbody></table></div>
+<p>Cumulative crossover vs compact JSON: refs/adaptive <strong>12</strong> messages.</p>
+<h3 id="verdict">Verdict</h3>
+<p>ABIOS <strong>refs</strong> and <strong>adaptive</strong> beat compact JSON on 40- and 200-message transcripts under primary accounting; on 11 messages they do not. Transcript fixtures repeat identical messages, which favors ref compression. Cached† totals improve further but rely on the 10% setup assumption.</p>
+<h2 id="model-comprehension">Model comprehension</h2>
+<blockquote><p><strong>Status:</strong> pending — do not cite accuracy numbers yet.</p></blockquote>
+<div class="scroll" tabindex="0"><table><thead><tr><th scope="col">Metric</th><th scope="col">Encoder variants</th><th scope="col">Result</th></tr></thead><tbody><tr><td>Decode accuracy (line → JSON)</td><td>delta, refs, positional, omit, combined, adaptive</td><td>TODO</td></tr><tr><td>State-question accuracy (session facts)</td><td>all</td><td>TODO</td></tr><tr><td>Generation round-trip (encode → model decode → re-encode)</td><td>all</td><td>TODO</td></tr></tbody></table></div>
+<p>Optional harness: <code>PYTHONPATH=scripts/protean-abios python3 scripts/protean-abios/comprehension.py</code> (requires API key; skipped in CI).</p>
+<h2 id="limitations">Limitations</h2>
+<ul><li>Savings depend on <strong>repeated content and shared session state</strong>; they scale with conversation length and redundancy, not single-turn prompts.</li><li><strong>Single-turn inference</strong> cost is unchanged; ABIOS optimizes multi-message agent sessions.</li><li>Counts use <strong>o200k_base</strong> as primary; other models may differ.</li><li>Lifecycles are <strong>synthetic</strong> forge transcripts, not production traffic mixes.</li><li><strong>Full</strong> lexicon setup can erase wins on very short sessions (see 11-message full-setup row).</li><li>Human readability and third-party auditability of raw lines are reduced by design.</li></ul>
+<h2 id="reproduction">Reproduction</h2>
+<p>See <a href="https://github.com/Moissanite-Labs/abios/blob/main/docs/REPRODUCE.md">docs/REPRODUCE.md</a>. Summary: <code>make bench</code> after <code>pip install -r requirements-bench.txt</code> (verify-only; use <code>make bench-write</code> to refresh golden files).</p>
+<h2 id="references">References</h2>
+<ul><li>Agora: arXiv:2410.11905</li><li>Petrov et al., 2023 — tokenizer fertility across languages</li><li>LLMLingua / LLMLingua-2 — prompt token compression</li><li>Chain of Draft — terse drafting for LLM I/O (motivation only; not the key=value baseline)</li><li>TOON — <code>toon-format</code> package</li><li>Agent protocols: A2A, MCP (tool/context standards)</li></ul>
+  </article>
+</main>
+<footer class="foot">
+  <p>ABIOS is an open source project by <a href="https://github.com/Moissanite-Labs">Moissanite Labs</a>, under the MIT license.</p>
+  <p><a href="https://github.com/Moissanite-Labs/abios">Source on GitHub</a></p>
+</footer>
+</body>
+</html>

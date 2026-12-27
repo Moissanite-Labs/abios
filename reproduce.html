@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reproduce the ABIOS results</title>
+<meta name="description" content="Commands to recompute every ABIOS token count and compare it with the committed results.">
+<meta name="theme-color" content="#1424b4">
+<link rel="icon" href="favicon.svg?v=fd07aa40" type="image/svg+xml">
+<link rel="stylesheet" href="styles-abios.css?v=12ee2241">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="index.html"><svg viewBox="0 0 34 20" aria-hidden="true"><rect width="34" height="6" rx="1.5" opacity=".45"/><rect y="8" width="25" height="4" rx="1.5" opacity=".7"/><rect y="14" width="9" height="6" rx="1.5"/></svg>ABIOS</a>
+  <nav aria-label="Main">
+    <a href="abios.html">Results</a>
+    <a href="spec-abios-3.html">Spec</a>
+    <a href="paper.html">Paper</a>
+    <a href="reproduce.html" aria-current="page">Reproduce</a>
+    <a href="sym2p.html">SYM-2P</a>
+    <a href="https://github.com/Moissanite-Labs/abios">GitHub</a>
+  </nav>
+</header>
+<div class="masthead">
+  <h1>Reproduce the results</h1>
+  <p>Two commands recompute every number and compare it with the committed tables. This page is built from <a href="https://github.com/Moissanite-Labs/abios/blob/main/docs/REPRODUCE.md">docs/REPRODUCE.md</a>.</p>
+</div>
+<main id="main" class="band doc">
+  <nav class="toc" aria-label="On this page"><a href="#requirements">Requirements</a><a href="#one-command-verify-only-ci">One command (verify only — CI)</a><a href="#refresh-committed-tables">Refresh committed tables</a><a href="#pinned-dependencies">Pinned dependencies</a><a href="#unit-tests">Unit tests</a></nav>
+  <article class="prose">
+<p>The token counts in <a href="https://github.com/Moissanite-Labs/abios/blob/main/docs/abios-bench.md">abios-bench.md</a> and <a href="https://github.com/Moissanite-Labs/abios/blob/main/paper/abios.md">paper/abios.md</a> are produced by the in-repo harness. Primary accounting uses <strong>o200k_base</strong> via tiktoken: total = <strong>POST ack line</strong> + decode-sufficient minimal setup + message tokens.</p>
+<h2 id="requirements">Requirements</h2>
+<ul><li>Python <strong>3.10+</strong> recommended (<code>toon-format</code> baseline needs 3.10+; CI runs ABIOS bench on <strong>3.11</strong> only).</li><li>Install <a href="https://github.com/Moissanite-Labs/abios/blob/main/requirements-bench.txt">requirements-bench.txt</a> before ABIOS unit tests that depend on tiktoken.</li><li>Encoding needs tiktoken too: <code>encode_transcript</code> runs the refs wire planner (fused commands, hex aliases), which counts tokens, so every encoder, including <code>positional</code>, raises <code>RuntimeError</code> without it. Decoding and POST parsing do not need tiktoken.</li></ul>
+<h2 id="one-command-verify-only-ci">One command (verify only — CI)</h2>
+<p>From the repository root:</p>
+<pre tabindex="0"><code>python3 -m pip install -r requirements-bench.txt
+make bench</code></pre>
+<p>This <strong>recomputes</strong> tables in memory and compares them to the committed <a href="https://github.com/Moissanite-Labs/abios/blob/main/docs/abios-bench.md">docs/abios-bench.md</a> and <a href="https://github.com/Moissanite-Labs/abios/blob/main/bench/results/abios-bench.json">bench/results/abios-bench.json</a>. It does <strong>not</strong> overwrite those files. Exit code is non-zero on any mismatch (git SHA fields in JSON are ignored).</p>
+<p>CI installs <code>requirements-bench.txt</code> before unit tests and runs <code>PYTHONPATH=scripts/protean-abios python3 bench/run-abios-bench.py</code> on Python 3.11 (not <code>make bench</code> on every matrix row).</p>
+<h2 id="refresh-committed-tables">Refresh committed tables</h2>
+<p>After an intentional encoder, fixture, or dependency change:</p>
+<pre tabindex="0"><code>python3 -m pip install -r requirements-bench.txt
+make bench-write
+git diff docs/abios-bench.md bench/results/abios-bench.json</code></pre>
+<p><code>make bench-write</code> runs <code>scripts/protean-abios/bench.py --write</code> and overwrites the markdown and JSON golden files.</p>
+<h2 id="pinned-dependencies">Pinned dependencies</h2>
+<p><a href="https://github.com/Moissanite-Labs/abios/blob/main/requirements-bench.txt">requirements-bench.txt</a> pins <code>tiktoken</code> and <code>toon-format</code>.</p>
+<h2 id="unit-tests">Unit tests</h2>
+<pre tabindex="0"><code>python3 -m pip install -r requirements-bench.txt
+PYTHONPATH=scripts/protean-abios python3 -m unittest tests.test_abios -v
+python3 tests/run-tests.py</code></pre>
+<p>Round-trip tests cover every encoder on lifecycle fixtures; minimal-context and POST tests decode using explicit session ids from decoder setup only.</p>
+  </article>
+</main>
+<footer class="foot">
+  <p>ABIOS is an open source project by <a href="https://github.com/Moissanite-Labs">Moissanite Labs</a>, under the MIT license.</p>
+  <p><a href="https://github.com/Moissanite-Labs/abios">Source on GitHub</a></p>
+</footer>
+</body>
+</html>
